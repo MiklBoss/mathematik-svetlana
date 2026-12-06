@@ -179,6 +179,14 @@
   @media (prefers-reduced-motion: no-preference) {
     .button, nav a { transition: background-color .15s ease; }
   }
+  .quest { margin: 20px 0; border-top: 4px solid #8758ba; }
+  .quest h2, .quest h3 { margin-top: 0; }
+  .quest-meter { display: flex; flex-wrap: wrap; align-items: center; gap: .75rem; }
+  .quest-meter progress { width: min(100%, 14rem); }
+  .quest select { font: inherit; max-width: 100%; }
+  .quest details { margin-top: 1rem; }
+  .quest details > summary { cursor: pointer; }
+  .quest-report { padding-left: 1.25rem; overflow-wrap: anywhere; }
 </style>
 <link rel="manifest" href="./manifest.webmanifest"><link rel="icon" href="./icons/icon-192.png"><link rel="apple-touch-icon" href="./icons/icon-192.png">
 </head>
@@ -217,6 +225,11 @@
         </div>
       </div>
     </div>
+    <section class="card quest" aria-labelledby="quest-title">
+      <h2 id="quest-title">Meine Mathe-Mission</h2>
+      <div id="quest-summary"></div>
+      <details id="quest-parent"><summary>Lernübersicht für Eltern</summary><div id="quest-report"></div></details>
+    </section>
     <h2 class="home-title">Wähle ein Thema</h2>
     <div class="cards">
       <article class="card topic-card">
@@ -441,6 +454,144 @@
     }
   }
 
+  const gameKey = 'svetlana-mathe-mission-v1';
+  const partners = { penguin: '🐧 Pinguin', rabbit: '🐰 Hase', fox: '🦊 Fuchs' };
+  const blankGame = () => ({ xp: 0, partner: 'penguin', topics: {}, review: {}, tests: 0, seconds: 0 });
+  const persistedGame = readLocal(gameKey);
+  const game = persistedGame && typeof persistedGame === 'object' && persistedGame.topics && persistedGame.review
+    ? persistedGame : blankGame();
+  const dayKey = (date = new Date()) => [date.getFullYear(), date.getMonth() + 1, date.getDate()]
+    .map((part, i) => String(part).padStart(i ? 2 : 4, '0')).join('-');
+  function later(days) {
+    const date = new Date();
+    date.setDate(date.getDate() + days);
+    return dayKey(date);
+  }
+  const topicProgress = key => game.topics[key] ??= { solved: 0, attempted: 0, firstTry: 0, days: [], lesson: false, mastered: false };
+  const reviewKey = task => [task.key, task.level, task.kind].join('|');
+  const dueReview = () => Object.entries(game.review).filter(([, item]) => item.due <= dayKey())
+    .sort((a, b) => a[1].due.localeCompare(b[1].due));
+  function rememberMistake(task) {
+    game.review[reviewKey(task)] = { key: task.key, level: task.level, kind: task.kind, signature: task.signature,
+      stage: 0, due: later(1) };
+  }
+  function saveGame() {
+    writeLocal(gameKey, game);
+  }
+  function practiceSolved(task, firstTry, isReview) {
+    const record = topicProgress(task.key);
+    record.solved++;
+    let reward = 0;
+    if (firstTry) {
+      record.firstTry++;
+      const day = dayKey();
+      if (!record.days.includes(day) && record.days.length < 2) record.days.push(day);
+    }
+    if (isReview && firstTry) {
+      const current = game.review[reviewKey(task)];
+      if (current && current.due <= dayKey()) {
+        if (current.stage >= 2) delete game.review[reviewKey(task)];
+        else game.review[reviewKey(task)] = { ...current, stage: current.stage + 1,
+          due: later(current.stage === 0 ? 3 : 7), signature: task.signature };
+      }
+    }
+    if (!record.lesson && record.solved >= 3) { record.lesson = true; reward += 3; }
+    if (!record.mastered && record.firstTry >= 5 && record.days.length >= 2) { record.mastered = true; reward += 20; }
+    game.xp += reward;
+    saveGame();
+    return reward;
+  }
+
+  let selectedReview = null;
+  // Review selection applies once, to the next rendered exercise.
+  function openReview(item) {
+    selectedReview = item;
+    const [page, index] = item.key.split('/');
+    const path = lessonUrl(page, Number(index));
+    if (path === window.location.hash) navigate(true);
+    else window.location.hash = path;
+  }
+  function renderQuest() {
+    const summary = document.getElementById('quest-summary');
+    const pending = dueReview();
+    const next = Object.values(game.review).map(item => item.due).sort()[0];
+    const meter = element('div', 'quest-meter');
+    const unlocked = game.xp >= 10;
+    const badge = element('strong', '', `${game.xp} XP · ${unlocked ? partners[game.partner] + ' ist dabei!' : 'Tierfreund ab 10 XP'}`);
+    const progress = element('progress');
+    progress.max = 10;
+    progress.value = Math.min(10, game.xp);
+    progress.setAttribute('aria-label', 'Fortschritt zum ersten Tierfreund');
+    meter.append(badge, progress);
+    const label = element('label', '', 'Wähle deinen Tierfreund: ');
+    const choice = element('select');
+    for (const [value, name] of Object.entries(partners)) {
+      const option = element('option', '', name);
+      option.value = value;
+      choice.append(option);
+    }
+    choice.value = game.partner;
+    label.append(choice);
+    choice.addEventListener('change', () => {
+      game.partner = choice.value;
+      badge.textContent = `${game.xp} XP · ${unlocked ? partners[game.partner] + ' ist dabei!' : 'Tierfreund ab 10 XP'}`;
+      saveGame();
+    });
+    const text = element('p', 'subtle', '3 XP pro abgeschlossener Lektion (3 selbst gelöste Aufgaben), 20 XP pro gelerntem Thema (5 richtige erste Versuche an 2 Tagen), 5 XP pro vollständig abgegebenem Probetest. Fehler kosten keine XP.');
+    const repeat = element('p', '', pending.length ? `${pending.length} Wiederholung(en) sind bereit.` :
+      next ? `Nächste Wiederholung: ${next.split('-').reverse().join('.')}.` : 'Noch nichts zu wiederholen.');
+    summary.replaceChildren(meter, label, text, repeat);
+    if (pending.length) {
+      const start = button('Mit neuen Zahlen wiederholen', 'soft');
+      start.addEventListener('click', () => openReview(pending[0][1]));
+      summary.append(start);
+    }
+    renderParent();
+  }
+  function renderParent() {
+    const report = document.getElementById('quest-report');
+    const records = Object.values(game.topics);
+    const attempts = records.reduce((sum, item) => sum + item.attempted, 0);
+    const solved = records.reduce((sum, item) => sum + item.solved, 0);
+    const first = records.reduce((sum, item) => sum + item.firstTry, 0);
+    const minutes = Math.floor(game.seconds / 60);
+    const learned = topicKeys.filter(key => game.topics[key]?.mastered);
+    const needsReview = [...new Set(Object.values(game.review).map(item => item.key))];
+    const list = element('ul', 'quest-report');
+    list.append(
+      element('li', '', `${records.filter(item => item.lesson).length} Lektionen fertig · ${game.tests} Probetests vollständig · ${minutes} aktive Minuten`),
+      element('li', '', `${solved} Aufgaben selbst gelöst · ${attempts ? Math.round(first / attempts * 100) : 0} % im ersten Versuch (Übungen)`),
+      element('li', '', `Gelernt: ${learned.map(topicTitle).join(', ') || 'noch keine Themen'}`),
+      element('li', '', `Zum Wiederholen: ${needsReview.map(topicTitle).join(', ') || 'nichts offen'}`));
+    report.replaceChildren(list, element('p', 'subtle', 'Nur auf diesem Gerät. Es werden keine Lernresultate übertragen.'));
+  }
+  let lastActivity = -Infinity;
+  let tickAt = performance.now();
+  let unsavedSeconds = 0;
+  function addActiveTime(flush = false) {
+    const now = performance.now();
+    if (['geometrie', 'dezimalzahlen', 'zahlen', 'test'].includes(currentRoute().page)
+        && document.visibilityState === 'visible' && now - lastActivity <= 60000) {
+      unsavedSeconds += Math.min(5, (now - tickAt) / 1000);
+    }
+    tickAt = now;
+    if (unsavedSeconds >= 15 || (flush && unsavedSeconds >= 1)) {
+      const whole = Math.floor(unsavedSeconds);
+      game.seconds += whole;
+      unsavedSeconds -= whole;
+      saveGame();
+    }
+  }
+  for (const type of ['pointerdown', 'keydown', 'input']) {
+    document.addEventListener(type, event => { if (event.isTrusted && !event.repeat) lastActivity = performance.now(); }, { passive: true });
+  }
+  setInterval(() => addActiveTime(), 5000);
+  document.addEventListener('visibilitychange', () => {
+    addActiveTime(true);
+    if (document.visibilityState !== 'visible') lastActivity = -Infinity;
+    else if (currentRoute().page === 'start') renderQuest();
+  });
+  window.addEventListener('pagehide', () => addActiveTime(true));
   function topicTitle(key) {
     const [topic, index] = key.split('/');
     return lessons[topic][Number(index)].title;
@@ -842,6 +993,7 @@
   }
 
   let exam = [];
+  let repairExam = false;
   let activeExamLevel = settings.level;
 
 
@@ -1325,11 +1477,28 @@
     card.append(slot);
 
     function showTask(focus = false) {
-      const task = generateTask(key, settings.level);
+      const review = selectedReview?.key === key ? selectedReview : null;
+      selectedReview = null;
+      if (review) {
+        difficulty.select.value = String(review.level);
+        // Use the original difficulty for this variation.
+      }
+      const task = review ? generateTask(key, review.level, review.kind, new Set([review.signature]))
+        : generateTask(key, Number(difficulty.select.value));
+      let attempted = false;
+      let wrong = false;
+      let solved = false;
+      let revealed = false;
       taskNumber++;
       const id = `${topic}-antwort`;
       const form = element('form', 'exercise-item');
-      const counter = element('p', 'subtle', `Aufgabe ${taskNumber} · ${levels[settings.level]}`);
+      const counter = element('p', 'subtle', `${review ? 'Wiederholung' : 'Aufgabe ' + taskNumber} · ${levels[task.level]}`);
+      const tracker = element('p', 'subtle');
+      const updateTracker = () => {
+        const record = game.topics[key];
+        tracker.textContent = `${game.xp} XP · Lektion: ${Math.min(3, record?.solved || 0)} / 3${record?.mastered ? ' · Thema gelernt' : ''}`;
+      };
+      updateTracker();
       const prompt = element('p', '', task.prompt);
       const label = element('label', '', task.unit ? `Deine Antwort in ${task.unit}` : 'Deine Antwort');
       label.htmlFor = id;
@@ -1360,17 +1529,33 @@
       solution.setAttribute('aria-expanded', 'false');
       solution.setAttribute('aria-controls', worked.id);
       feedback.classList.add('empty-feedback');
-      form.append(counter, prompt);
+      form.append(counter, tracker, prompt);
       if (task.diagram && task.form !== 'line-position') form.append(createDiagram(task.diagram));
       form.append(label, field.node, fieldHelp(task, id), controls, hint, feedback, worked, taskNav);
       slot.replaceChildren(form);
 
       form.addEventListener('submit', event => {
         event.preventDefault();
-        const result = checkAnswer(field.read(), task);
+        const value = field.read();
+        const result = checkAnswer(value, task);
         feedback.className = result.ok ? 'feedback ok' : 'feedback error';
         feedback.textContent = result.ok ? `Richtig! ${task.solution}` : result.message;
         input.setAttribute('aria-invalid', String(!result.ok));
+        if (!value || solved || revealed) return;
+        if (!attempted) {
+          attempted = true;
+          topicProgress(key).attempted++;
+        }
+        if (!result.ok && !wrong) {
+          wrong = true;
+          rememberMistake(task);
+        }
+        if (result.ok) {
+          solved = true;
+          const reward = practiceSolved(task, !wrong, !!review);
+          if (reward) feedback.textContent += ` +${reward} XP!`;
+          updateTracker();
+        } else saveGame();
       });
       input.addEventListener('input', () => {
         input.removeAttribute('aria-invalid');
@@ -1384,6 +1569,11 @@
       });
       solution.addEventListener('click', () => {
         worked.hidden = !worked.hidden;
+        if (!worked.hidden && !solved && !revealed) {
+          revealed = true;
+          if (!wrong) rememberMistake(task);
+          saveGame();
+        }
         solution.setAttribute('aria-expanded', String(!worked.hidden));
         solution.textContent = worked.hidden ? 'Lösung zeigen' : 'Lösung ausblenden';
       });
@@ -1532,6 +1722,7 @@
       if (!settings.topics.length) return;
       activeExamKeys = [...settings.topics];
       activeExamLevel = settings.level;
+      repairExam = false;
       exam = generateExam(activeExamKeys, settings.count, activeExamLevel);
       renderExam();
     });
@@ -1614,11 +1805,15 @@
   function renderResult(answers) {
     examMode = 'result';
     const results = exam.map((task, i) => checkAnswer(answers[i], task));
+    for (const [i, task] of exam.entries()) if (!results[i].ok) rememberMistake(task);
+    const testReward = !repairExam && answers.every(Boolean) ? 5 : 0;
+    if (testReward) { game.xp += testReward; game.tests++; }
+    saveGame();
     const count = results.filter(result => result.ok).length;
     const title = element('h2', '', 'Dein Ergebnis');
     title.tabIndex = -1;
     const score = element('div', 'score');
-    score.append(element('strong', 'score-number', `${count} / ${exam.length} Punkte`), element('span', '', `${Math.round(count / exam.length * 100)} % richtig · ${levels[activeExamLevel]}`));
+    score.append(element('strong', 'score-number', `${count} / ${exam.length} Punkte`), element('span', '', `${Math.round(count / exam.length * 100)} % richtig · ${levels[activeExamLevel]} · ${testReward ? '+5 XP · ' : ''}${game.xp} XP gesamt`));
     const byTopic = element('div', 'topic-results');
     for (const key of activeExamKeys) {
       const indices = exam.map((task, i) => task.key === key ? i : -1).filter(i => i >= 0);
@@ -1645,7 +1840,8 @@
     }
     const retry = button('Neuer Test mit diesen Themen');
     retry.addEventListener('click', () => {
-      exam = generateExam(activeExamKeys, exam.length, activeExamLevel);
+      repairExam = false;
+      exam = generateExam(activeExamKeys, settings.count, activeExamLevel);
       renderExam();
     });
     const configure = button('Themen und Länge ändern', 'plain');
@@ -1656,6 +1852,7 @@
       const repair = button('Fehler mit neuen Zahlen üben', 'soft');
       repair.addEventListener('click', () => {
         const used = new Set(exam.map(task => task.signature));
+        repairExam = true;
         exam = mistakes.map(task => {
           const fresh = generateTask(task.key, task.level, task.kind, used);
           used.add(fresh.signature);
@@ -1681,6 +1878,7 @@
       else link.removeAttribute('aria-current');
     }
     let focusTarget = document.querySelector(`#${page} h1`);
+    if (page === 'start') renderQuest();
     if (lessons[page]) {
       const lessonTitle = showLesson(page, index);
       if (lastPage === page || window.location.hash.includes('/')) focusTarget = lessonTitle;
