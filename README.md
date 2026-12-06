@@ -1,2 +1,5 @@
-# mathematik-svetlana
-Klasse 6 Lerntraining · Svetlana · Offline PWA
+# Mathematik mit Svetlana
+
+Учебное приложение класса 6, GitHub Pages PWA. Исходный Mathetraining-Svetlana.html сохранён без изменений; index.html добавляет установку и офлайн-shell.
+
+Серверная синхронизация и семейные XP ещё не подключены. Данные прежнего локального файла сами на новый origin не переносятся; до перехода ребёнка требуется проверенный экспорт/импорт. Не очищать прежние данные браузера.
