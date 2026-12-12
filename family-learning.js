@@ -1,10 +1,34 @@
-/* Shared learning client. No game keys, award amounts or Google credentials are sent by apps. */
+/* Shared learning client v3. No game keys, award amounts or Google credentials are sent by apps.
+ * v3 (family device connection): one short code connects a child's device to ALL of the child's apps on this
+ * site. The device key is kept once per browser storage ('family-connect-v1', shared by every app on
+ * miklboss.github.io) and copied into each app's own 'connection' the first time the app opens. Existing
+ * per-app connections stay as they are. Delivery, queue format, event IDs and XP rules are unchanged. */
 (() => {
   'use strict';
   const c=window.FAMILY_LEARNING_APP;
   if(!c||!c.app_id||!c.child_id)throw Error('Missing learning app configuration');
-  const database='family-learning-'+c.app_id+'-v1', server='https://206.189.13.109.sslip.io/learning';
-  let connection=null,flight=null,panel,notice,writeError=false,syncAgain=false;
+  const database='family-learning-'+c.app_id+'-v1', server='https://206.189.13.109.sslip.io/learning', SDK='fl-3';
+  let connection=null,flight=null,panel,notice,writeError=false,syncAgain=false,reported='',reportedAt=0,family=null;
+  // A one-time family code from the parents' QR link (#fc_code=…): taken out of the address at once.
+  let familyCode=null;
+  try{const f=new URLSearchParams(location.hash.slice(1));familyCode=f.get('fc_code');
+    if(familyCode){f.delete('fc_code');const rest=f.toString();history.replaceState(history.state,'',location.pathname+location.search+(rest?'#'+rest:''));}
+    else familyCode=sessionStorage.getItem('family-connect-code');}catch{}
+  // Site-wide store of the family device key (same origin = all learning apps of this family).
+  const shared=new Promise((resolve,reject)=>{
+    const r=indexedDB.open('family-connect-v1',1);
+    r.onupgradeneeded=()=>{if(!r.result.objectStoreNames.contains('kv'))r.result.createObjectStore('kv');};
+    r.onsuccess=()=>{r.result.onversionchange=()=>r.result.close();resolve(r.result);};
+    r.onerror=r.onblocked=()=>reject(Error('storage_unavailable'));
+  });
+  shared.catch(()=>{});
+  async function sharedKv(key,value){const db=await shared;return new Promise((resolve,reject)=>{
+    const tx=db.transaction('kv',value===undefined?'readonly':'readwrite'),s=tx.objectStore('kv');
+    const r=value===undefined?s.get(key):value===null?s.delete(key):s.put(value,key);let out;
+    r.onsuccess=()=>out=r.result;tx.oncomplete=()=>resolve(out);tx.onerror=tx.onabort=()=>reject(Error('local_write_failed'));
+  });}
+  const platform=()=>{const u=navigator.userAgent||'';return /iPhone|iPad/.test(u)?'iPhone':/Android/.test(u)?'Android':/Windows/.test(u)?'Windows':/Mac OS X/.test(u)?'Mac':'other';};
+  const browser=()=>{const u=navigator.userAgent||'';return /Edg\//.test(u)?'Edge':/Firefox|FxiOS/.test(u)?'Firefox':/CriOS|Chrome\//.test(u)?'Chrome':/Safari\//.test(u)?'Safari':'';};
   const opened=new Promise((resolve,reject)=>{
     const r=indexedDB.open(database,1);
     r.onupgradeneeded=()=>{r.result.createObjectStore('events',{keyPath:'event_id'});r.result.createObjectStore('settings');};
@@ -20,11 +44,35 @@
   const all=()=>local('events','readonly',s=>s.getAll());
   const put=row=>local('events','readwrite',s=>s.put(row));
   const setting=(key,value)=>value===undefined?local('settings','readonly',s=>s.get(key)):local('settings','readwrite',s=>s.put(value,key));
-  const ready=setting('connection').then(v=>{connection=v||null;}).catch(()=>{writeError=true;});
+  // Use the site-wide family device key for this app if the app has no working connection of its own.
+  async function adoptFamily(){
+    family=await sharedKv('device:'+c.child_id).catch(()=>null)||null;
+    if(connection||!family||family.child_id!==c.child_id)return;
+    connection={url:family.url||server,token:family.token,child_id:family.child_id,app_id:c.app_id,xp_epoch:family.xp_epoch||null,
+      scope:'device',device_id:family.device_id,apps:family.apps||[]};
+    await setting('connection',connection);
+  }
+  async function redeemFamilyCode(code){
+    const paired=await api('v1/pair',{code:code.trim(),name:[platform(),browser()].filter(Boolean).join(' · '),platform:platform()},{url:server});
+    if(paired.scope==='device'){
+      if(paired.child_id!==c.child_id)throw Error('Dieser Familiencode gehört zu einem anderen Kind.');
+      await sharedKv('device:'+c.child_id,{url:server,...paired});
+      if(!connection||connection.scope==='device'){connection=null;await adoptFamily();}
+    }else{
+      if(paired.child_id!==c.child_id||paired.app_id!==c.app_id)throw Error('Code gehört zu einem anderen Kind oder Fach.');
+      connection={url:server,...paired};await setting('connection',connection);
+    }
+    for(const row of await all())if(row.status==='failed'){row.status='pending';row.next_at=0;await put(row);}
+  }
+  const ready=setting('connection').then(async v=>{connection=v||null;await adoptFamily();
+    if(familyCode){try{sessionStorage.setItem('family-connect-code',familyCode);await redeemFamilyCode(familyCode);sessionStorage.removeItem('family-connect-code');familyCode=null;}
+      catch(e){if(e.status){sessionStorage.removeItem('family-connect-code');familyCode=null;}} /* offline: keep the code for the next try */}
+  }).catch(()=>{writeError=true;});
   async function api(path,body,conn=connection){
     const abort=new AbortController(),timer=setTimeout(()=>abort.abort(),10000);
     try{
       const response=await fetch((conn?.url||server)+'/'+path,{method:body===undefined?'GET':'POST',credentials:'omit',cache:'no-store',signal:abort.signal,
+        keepalive:document.visibilityState==='hidden'&&body!==undefined, // page closing: let the browser finish sending
         headers:{...(body===undefined?{}:{'Content-Type':'application/json'}),...(conn?.token?{Authorization:'Bearer '+conn.token}:{})},body:body===undefined?undefined:JSON.stringify(body)});
       const data=await response.json();
       if(!response.ok){const error=Error('HTTP '+response.status);error.status=response.status;throw error;}
@@ -34,13 +82,16 @@
   async function status(){if(!notice)return;try{
     const rows=await all(),pending=rows.filter(r=>r.status==='pending').length,failed=rows.filter(r=>r.status==='failed').length;
     notice.textContent=writeError?'Ergebnis noch nicht sicher gespeichert. Bitte erneut versuchen.':
-      (!connection?'Noch nicht mit dem Familienprofil verbunden. ':c.child_name+' ist verbunden. ')+
+      (!connection?'Noch nicht mit dem Familienprofil verbunden. ':c.child_name+(connection.scope==='device'?' ist über das Familiengerät verbunden. ':' ist verbunden. '))+
       (pending?pending+' Ergebnisse warten auf Übertragung. ':'Alle gespeicherten Ergebnisse sind übertragen. ')+
       (failed?'Verbindung prüfen: '+failed+' Ergebnisse bleiben sicher auf diesem Gerät. ':'')+
       (!navigator.onLine?'Du bist offline. Neue Ergebnisse werden später gesendet.':'');
   }catch{notice.textContent='Der Gerätespeicher ist nicht verfügbar. Dieses Ergebnis ist noch nicht sicher gespeichert.';}}
   async function refresh(){if(!connection||!navigator.onLine)return;try{
     const device=await api('v1/device');connection={...connection,...device};await setting('connection',connection);
+    if(connection.scope==='device'&&family&&family.token===connection.token)await sharedKv('device:'+c.child_id,{...family,xp_epoch:device.xp_epoch,apps:device.apps||family.apps}).catch(()=>{});
+    const list=panel?.querySelector('[data-apps]'),others=(connection.apps||[]).filter(a=>a.app_id!==c.app_id&&a.url);
+    if(list){list.replaceChildren();if(others.length){list.append('Weitere Apps: ');others.forEach((a,i)=>{const link=document.createElement('a');link.href=a.url;link.textContent=a.name;list.append(...(i?[' · ',link]:[link]));});}}
     const xp=await api('v1/my-xp'),delivery=xp.game_delivery;
     const target=panel?.querySelector('[data-xp]');
     if(target)target.textContent='Bestätigte Lern-XP: '+xp.total+'. '+(delivery?.enabled?
@@ -56,13 +107,26 @@
         if(ack.event_id!==row.event_id||!Number.isFinite(Date.parse(ack.received_at)))throw Error('invalid_ack');
         row.status='synced';row.received_at=ack.received_at;row.error=null;await put(row);
       }catch(e){row.retries++;row.error=e.status?'HTTP '+e.status:'network_or_ack_error';
-        if(e.status>=400&&e.status<500&&e.status!==429)row.status='failed';
+        if(e.status>=400&&e.status<500&&e.status!==429&&e.status!==401)row.status='failed';
         row.next_at=Date.now()+Math.min(300000,2000*2**Math.min(row.retries,7));await put(row);
-        if(e.status===401)break;
+        if(e.status===401){await dropConnection();break;}
       }
     }
-    await refresh();await status();
+    await refresh();await status();await report();
   }
+  // Key revoked or expired: the result stays pending; a family key (if any) takes over, else the app asks to connect.
+  async function dropConnection(){
+    const old=connection;connection=null;await setting('connection',null);
+    if(old?.scope==='device'){const f=await sharedKv('device:'+c.child_id).catch(()=>null);if(f&&f.token===old.token)await sharedKv('device:'+c.child_id,null).catch(()=>{});family=null;}
+    else await adoptFamily();
+    if(connection)for(const row of await all())if(row.status==='pending'){row.next_at=0;await put(row);}
+  }
+  // Tell the parents' device list how many results still wait on this device (only for family keys).
+  async function report(){if(connection?.scope!=='device'||!navigator.onLine)return;try{
+    const rows=await all(),pending=rows.filter(r=>r.status==='pending').length,failed=rows.filter(r=>r.status==='failed').length,sig=pending+'/'+failed;
+    if(sig===reported&&Date.now()-reportedAt<600000)return;
+    await api('v1/device-state',{app_id:c.app_id,pending,failed,sdk:SDK});reported=sig;reportedAt=Date.now();
+  }catch{}}
   function flush(again=false){
     if(flight){if(again===true)syncAgain=true;return flight;}
     flight=sendPending().catch(()=>{writeError=true;status();}).finally(()=>{
@@ -126,15 +190,12 @@
     const shell=document.createElement('aside');shell.className='family-learning-profile';shell.style.cssText='max-width:970px;margin:8px auto;color:#41515d;font:16px/1.5 system-ui';
     const disclosure=document.createElement('details');disclosure.innerHTML='<summary style="cursor:pointer;padding:6px 10px">Familienprofil</summary>';
     panel=document.createElement('div');panel.className='family-learning-panel';panel.style.cssText='padding:14px;border:1px solid #d5dce1;border-radius:10px;background:#fff;color:#263842';
-    panel.innerHTML='<strong></strong><p data-auto>Automatische Synchronisierung: Ergebnisse werden nach jeder abgeschlossenen Lektion selbstständig gesendet. Offline bleiben sie gespeichert und werden beim nächsten Öffnen mit Internet übertragen. Du musst nichts drücken.</p><p data-status role="status" aria-live="polite"></p><p data-xp></p><details><summary>Familienprofil verbinden · für Eltern</summary><p>Verwende den einmaligen Code aus der Elternseite. Der Code gilt nur für dieses Kind und dieses Fach.</p><form><label>Verbindungscode <input name="code" required autocomplete="off" autocapitalize="off" spellcheck="false"></label> <button>Verbinden</button></form><p data-error role="alert"></p><p>Ergebnisse bleiben auch offline auf diesem Gerät. Vor dem Löschen von Browserdaten bitte die automatische Übertragung abwarten.</p><button type="button" data-sync>Übertragung erneut versuchen · für Eltern</button> <button type="button" data-export>Ergebnisse und Lernstand sichern</button></details>';
+    panel.innerHTML='<strong></strong><p data-auto>Automatische Synchronisierung: Ergebnisse werden nach jeder abgeschlossenen Lektion selbstständig gesendet. Offline bleiben sie gespeichert und werden beim nächsten Öffnen mit Internet übertragen. Du musst nichts drücken.</p><p data-status role="status" aria-live="polite"></p><p data-xp></p><p data-apps></p><details><summary>Familienprofil verbinden · für Eltern</summary><p>Verwende den einmaligen Code aus der Elternseite. Ein Familiencode (z. B. ABCD-EFGH) verbindet dieses Gerät mit allen Apps des Kindes; ein App-Code nur mit diesem Fach.</p><form><label>Verbindungscode <input name="code" required autocomplete="off" autocapitalize="off" spellcheck="false"></label> <button>Verbinden</button></form><p data-error role="alert"></p><p>Ergebnisse bleiben auch offline auf diesem Gerät. Vor dem Löschen von Browserdaten bitte die automatische Übertragung abwarten.</p><button type="button" data-sync>Übertragung erneut versuchen · für Eltern</button> <button type="button" data-export>Ergebnisse und Lernstand sichern</button></details>';
     panel.querySelector('strong').textContent='Familienprofil: '+c.child_name+' · '+c.name;
-    disclosure.append(panel);shell.append(disclosure);(document.querySelector('main')||document.body).prepend(shell);notice=panel.querySelector('[data-status]');
+    disclosure.append(panel);shell.append(disclosure);((c.mount_selector&&document.querySelector(c.mount_selector))||document.querySelector('main')||document.body).prepend(shell);notice=panel.querySelector('[data-status]');
     for(const registration of masteryRegistrations)renderMastery(registration);
     panel.querySelector('form').onsubmit=async event=>{event.preventDefault();const form=event.currentTarget,button=form.querySelector('button');button.disabled=true;
-      try{const paired=await api('v1/pair',{code:form.elements.code.value.trim()},{url:server});
-        if(paired.child_id!==c.child_id||paired.app_id!==c.app_id)throw Error('Code gehört zu einem anderen Kind oder Fach.');
-        connection={url:server,...paired};await setting('connection',connection);form.reset();panel.querySelector('[data-error]').textContent='Verbunden.';
-        for(const row of await all())if(row.status==='failed'){row.status='pending';row.next_at=0;await put(row);}await flush();
+      try{await redeemFamilyCode(form.elements.code.value);form.reset();panel.querySelector('[data-error]').textContent='Verbunden.';await flush();
       }catch(e){panel.querySelector('[data-error]').textContent=e.status===401?'Code abgelaufen oder bereits verwendet. Bitte neuen Code holen.':e.message;}
       finally{button.disabled=false;await status();}};
     panel.querySelector('[data-sync]').onclick=async()=>{for(const row of await all())if(row.status!=='synced'){row.status='pending';row.next_at=0;await put(row);}await flush();};
@@ -145,8 +206,15 @@
       a.href=url;a.download=c.app_id+'-sicherung.json';a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);
     };
     await ready;await status();wake();setInterval(flush,15000);
-    addEventListener('online',wake);addEventListener('pageshow',wake);addEventListener('focus',wake);
-    document.addEventListener('visibilitychange',()=>{if(!document.hidden)wake();});
+    addEventListener('online',async()=>{if(familyCode){await ready;try{await redeemFamilyCode(familyCode);sessionStorage.removeItem('family-connect-code');familyCode=null;}catch{}}wake();});
+    // QR link opened while the app is already open in this tab: only the #fc_code part changes.
+    addEventListener('hashchange',async()=>{let code=null;try{const f=new URLSearchParams(location.hash.slice(1));code=f.get('fc_code');
+      if(!code)return;f.delete('fc_code');const rest=f.toString();history.replaceState(history.state,'',location.pathname+location.search+(rest?'#'+rest:''));
+      familyCode=code;sessionStorage.setItem('family-connect-code',code);}catch{if(!code)return;}
+      await ready;try{await redeemFamilyCode(code);sessionStorage.removeItem('family-connect-code');familyCode=null;}
+      catch(e){if(e.status){try{sessionStorage.removeItem('family-connect-code');}catch{}familyCode=null;}}wake();});
+    addEventListener('pageshow',wake);addEventListener('focus',wake);
+    document.addEventListener('visibilitychange',()=>{if(!document.hidden)wake();else flush();});
   }
   window.FamilyLearning={ready,beginUnit,completeUnit,record,proof,flush,requireMastery,addMastery};
   if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',init,{once:true});else init();
