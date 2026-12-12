@@ -8,7 +8,8 @@
   const c=window.FAMILY_LEARNING_APP;
   if(!c||!c.app_id||!c.child_id)throw Error('Missing learning app configuration');
   const database='family-learning-'+c.app_id+'-v1', server='https://206.189.13.109.sslip.io/learning', SDK='fl-3';
-  let connection=null,flight=null,panel,notice,writeError=false,syncAgain=false,reported='',reportedAt=0,family=null;
+  let connection=null,flight=null,panel,notice,writeError=false,syncAgain=false,reported='',reportedAt=0,family=null,scanButton,pairError='';
+  const rememberCode=code=>{try{if(code)sessionStorage.setItem('family-connect-code',code);else sessionStorage.removeItem('family-connect-code');}catch{}};
   // A one-time family code from the parents' QR link (#fc_code=…): taken out of the address at once.
   let familyCode=null;
   try{const f=new URLSearchParams(location.hash.slice(1));familyCode=f.get('fc_code');
@@ -28,7 +29,7 @@
     r.onsuccess=()=>out=r.result;tx.oncomplete=()=>resolve(out);tx.onerror=tx.onabort=()=>reject(Error('local_write_failed'));
   });}
   const platform=()=>{const u=navigator.userAgent||'';return /iPhone|iPad/.test(u)?'iPhone':/Android/.test(u)?'Android':/Windows/.test(u)?'Windows':/Mac OS X/.test(u)?'Mac':'other';};
-  const browser=()=>{const u=navigator.userAgent||'';return /Edg\//.test(u)?'Edge':/Firefox|FxiOS/.test(u)?'Firefox':/CriOS|Chrome\//.test(u)?'Chrome':/Safari\//.test(u)?'Safari':'';};
+  const browser=()=>{const u=navigator.userAgent||'';return navigator.standalone||matchMedia('(display-mode: standalone)').matches?'App':/Edg\//.test(u)?'Edge':/Firefox|FxiOS/.test(u)?'Firefox':/CriOS|Chrome\//.test(u)?'Chrome':/Safari\//.test(u)?'Safari':'';};
   const opened=new Promise((resolve,reject)=>{
     const r=indexedDB.open(database,1);
     r.onupgradeneeded=()=>{r.result.createObjectStore('events',{keyPath:'event_id'});r.result.createObjectStore('settings');};
@@ -57,7 +58,10 @@
     if(paired.scope==='device'){
       if(paired.child_id!==c.child_id)throw Error('Dieser Familiencode gehört zu einem anderen Kind.');
       await sharedKv('device:'+c.child_id,{url:server,...paired});
-      if(!connection||connection.scope==='device'){connection=null;await adoptFamily();}
+      // An explicit family QR upgrades this app too. Keep the former app key
+      // locally; existing credentials on the server are never revoked here.
+      if(connection&&connection.scope!=='device')await setting('legacy_connection',connection);
+      connection=null;await adoptFamily();
     }else{
       if(paired.child_id!==c.child_id||paired.app_id!==c.app_id)throw Error('Code gehört zu einem anderen Kind oder Fach.');
       connection={url:server,...paired};await setting('connection',connection);
@@ -65,8 +69,8 @@
     for(const row of await all())if(row.status==='failed'){row.status='pending';row.next_at=0;await put(row);}
   }
   const ready=setting('connection').then(async v=>{connection=v||null;await adoptFamily();
-    if(familyCode){try{sessionStorage.setItem('family-connect-code',familyCode);await redeemFamilyCode(familyCode);sessionStorage.removeItem('family-connect-code');familyCode=null;}
-      catch(e){if(e.status){sessionStorage.removeItem('family-connect-code');familyCode=null;}} /* offline: keep the code for the next try */}
+    if(familyCode){rememberCode(familyCode);try{await redeemFamilyCode(familyCode);rememberCode(null);familyCode=null;}
+      catch(e){pairError=e.status===401?'Der QR-Code ist abgelaufen oder bereits verwendet. Bitte im Family Hub einen neuen QR-Code anzeigen.':'Verbindung noch nicht möglich. Der Code bleibt für den nächsten Versuch gespeichert.';if(e.status&&e.status!==429&&e.status<500){rememberCode(null);familyCode=null;}}}
   }).catch(()=>{writeError=true;});
   async function api(path,body,conn=connection){
     const abort=new AbortController(),timer=setTimeout(()=>abort.abort(),10000);
@@ -80,6 +84,7 @@
     }finally{clearTimeout(timer);}
   }
   async function status(){if(!notice)return;try{
+    if(scanButton)scanButton.hidden=connection?.scope==='device';
     const rows=await all(),pending=rows.filter(r=>r.status==='pending').length,failed=rows.filter(r=>r.status==='failed').length;
     notice.textContent=writeError?'Ergebnis noch nicht sicher gespeichert. Bitte erneut versuchen.':
       (!connection?'Noch nicht mit dem Familienprofil verbunden. ':c.child_name+(connection.scope==='device'?' ist über das Familiengerät verbunden. ':' ist verbunden. '))+
@@ -187,12 +192,18 @@
     }catch(error){output.textContent=error.message;}finally{start.disabled=false;}};
   }
   async function init(){
+    navigator.serviceWorker?.getRegistration().then(registration=>registration?.update()).catch(()=>{});
     const shell=document.createElement('aside');shell.className='family-learning-profile';shell.style.cssText='max-width:970px;margin:8px auto;color:#41515d;font:16px/1.5 system-ui';
     const disclosure=document.createElement('details');disclosure.innerHTML='<summary style="cursor:pointer;padding:6px 10px">Familienprofil</summary>';
     panel=document.createElement('div');panel.className='family-learning-panel';panel.style.cssText='padding:14px;border:1px solid #d5dce1;border-radius:10px;background:#fff;color:#263842';
     panel.innerHTML='<strong></strong><p data-auto>Automatische Synchronisierung: Ergebnisse werden nach jeder abgeschlossenen Lektion selbstständig gesendet. Offline bleiben sie gespeichert und werden beim nächsten Öffnen mit Internet übertragen. Du musst nichts drücken.</p><p data-status role="status" aria-live="polite"></p><p data-xp></p><p data-apps></p><details><summary>Familienprofil verbinden · für Eltern</summary><p>Verwende den einmaligen Code aus der Elternseite. Ein Familiencode (z. B. ABCD-EFGH) verbindet dieses Gerät mit allen Apps des Kindes; ein App-Code nur mit diesem Fach.</p><form><label>Verbindungscode <input name="code" required autocomplete="off" autocapitalize="off" spellcheck="false"></label> <button>Verbinden</button></form><p data-error role="alert"></p><p>Ergebnisse bleiben auch offline auf diesem Gerät. Vor dem Löschen von Browserdaten bitte die automatische Übertragung abwarten.</p><button type="button" data-sync>Übertragung erneut versuchen · für Eltern</button> <button type="button" data-export>Ergebnisse und Lernstand sichern</button></details>';
     panel.querySelector('strong').textContent='Familienprofil: '+c.child_name+' · '+c.name;
-    disclosure.append(panel);shell.append(disclosure);((c.mount_selector&&document.querySelector(c.mount_selector))||document.querySelector('main')||document.body).prepend(shell);notice=panel.querySelector('[data-status]');
+    panel.querySelector('details summary').textContent='Mit dem Familiengerät verbinden · für Eltern';
+    panel.querySelector('details p').textContent='Den QR-Code aus „Familiengeräte“ im Family Hub scannen. Ein QR-Code verbindet die Apps dieses Kindes. In einer installierten iPhone-App bitte die Kamera-Schaltfläche hier verwenden.';
+    panel.querySelector('form label').firstChild.textContent='Familiencode (nur als Alternative) ';
+    scanButton=document.createElement('button');scanButton.type='button';scanButton.textContent='Mit Familien-QR verbinden';scanButton.hidden=true;
+    scanButton.onclick=()=>window.FamilyQR.scan(async code=>{await ready;await redeemFamilyCode(code);rememberCode(null);familyCode=null;pairError='';await flush();await status();});
+    disclosure.append(panel);shell.append(scanButton,disclosure);shell.dataset.familySdk='fl-3-qrfix';((c.mount_selector&&document.querySelector(c.mount_selector))||document.querySelector('main')||document.body).prepend(shell);notice=panel.querySelector('[data-status]');
     for(const registration of masteryRegistrations)renderMastery(registration);
     panel.querySelector('form').onsubmit=async event=>{event.preventDefault();const form=event.currentTarget,button=form.querySelector('button');button.disabled=true;
       try{await redeemFamilyCode(form.elements.code.value);form.reset();panel.querySelector('[data-error]').textContent='Verbunden.';await flush();
@@ -205,7 +216,7 @@
       const url=URL.createObjectURL(new Blob([JSON.stringify(snapshot)],{type:'application/json'})),a=document.createElement('a');
       a.href=url;a.download=c.app_id+'-sicherung.json';a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);
     };
-    await ready;await status();wake();setInterval(flush,15000);
+    await ready;panel.querySelector('[data-error]').textContent=pairError;disclosure.open=!connection;await status();wake();setInterval(flush,15000);
     addEventListener('online',async()=>{if(familyCode){await ready;try{await redeemFamilyCode(familyCode);sessionStorage.removeItem('family-connect-code');familyCode=null;}catch{}}wake();});
     // QR link opened while the app is already open in this tab: only the #fc_code part changes.
     addEventListener('hashchange',async()=>{let code=null;try{const f=new URLSearchParams(location.hash.slice(1));code=f.get('fc_code');

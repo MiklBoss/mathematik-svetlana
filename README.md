@@ -21,4 +21,18 @@
 - `Mathetraining-Svetlana.html` ist die unveränderte Altversion ohne diesen Serverclient. Die PWA startet `index.html`.
 - Alle Lernereignisse gehen ausschließlich an DigitalOcean. Family Hub übernimmt die Ergebnisse vom Server; eine eigene Verbindung der App zum Hub ist nicht mehr nötig.
 - Ein Familiencode oder QR-Code verbindet das Gerät mit allen Apps des Kindes auf miklboss.github.io. Der gemeinsame Geräteschlüssel liegt in `family-connect-v1`. Bestehende App-Verbindungen funktionieren weiter; Fortschritt, Ereignis-IDs und die Warteschlange in `family-learning-mathematik-svetlana-v1` bleiben erhalten.
-- Zum Aktualisieren alle Fenster der Mathe-App schließen und die App mit Internet erneut öffnen. Die installierte App und ihre Website-Daten nicht löschen. Der neue Service Worker ersetzt nur den App-Cache, keine lokalen Lerndaten.
+- Der neue Service Worker aktiviert sich ohne das Schließen aller Tabs. Er ersetzt nur App-Ressourcen, keine lokalen Lerndaten. Die installierte App und ihre Website-Daten nicht löschen.
+
+## QR auf dem iPhone
+
+- Ein frischer Geräte-QR aus „Familiengeräte → Svetlana“ verbindet die geöffnete Mathematik automatisch. Kein zusätzlicher Fachcode ist nötig.
+- Safari und eine bereits installierte Home-Bildschirm-App haben getrennte Speicher. Für die installierte App: Mathematik über ihr Symbol öffnen, „Mit Familien-QR verbinden“ wählen und denselben Geräte-QR im Family Hub scannen. Danach wird diese App automatisch verbunden. Ein bereits in Safari benutzter Einmalcode ist verbraucht; dafür einen frischen QR anzeigen.
+- Kamera und QR-Decodierung laufen lokal. Bilder werden nicht übertragen. Der Code wird ausschließlich beim vorhandenen DigitalOcean-Pairing eingelöst.
+- Ein ausdrücklicher Familien-QR stellt die App auf den Geräteschlüssel um; der frühere App-Schlüssel bleibt als `legacy_connection` gespeichert und wird auf dem Server nicht widerrufen. Ohne neuen QR bleibt eine vorhandene Verbindung unverändert.
+- Ein abgelaufener QR wird ausdrücklich angezeigt; gespeicherte Ergebnisse bleiben erhalten.
+
+## Client aktualisieren
+
+`family-learning.js` ist die Quelle; `family-learning-v3.js` ist der cache-sichere Einstiegspunkt. Nach Änderungen `python tools/sync-client.py` ausführen. Der neue Dateipfad umgeht den alten Service Worker, der `?v=` ignorierte. Neue Worker laden JavaScript online frisch und verwenden offline den App-Cache; Netzwerkversuche sind zeitlich begrenzt.
+
+QR-Decoder: jsQR 1.4.0, lokal unter `vendor/`, Apache-2.0; Lizenz in `vendor/jsQR-LICENSE.txt`. Keine CDN-Abhängigkeit.
