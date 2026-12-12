@@ -1,5 +1,5 @@
-const CACHE='mathematik-svetlana-family-qrfix-45f246754b10',PREFIX='mathematik-svetlana-family-';
-const ASSETS=['./','./index.html','./family-learning.js','./family-learning-v3.js','./family-qr.js','./vendor/jsQR-1.4.0.js','./manifest.webmanifest','./Mathetraining-Svetlana.html','./pwa.js','./icons/icon-192.png','./icons/icon-512.png'];
+const CACHE='mathematik-svetlana-family-qrfix-74b365431e3c',PREFIX='mathematik-svetlana-family-';
+const ASSETS=['./','./index.html','./family-learning.js','./family-learning-v3.js','./family-qr.js','./vendor/jsQR-1.4.0.js','./manifest.webmanifest','./install.webmanifest','./Mathetraining-Svetlana.html','./pwa.js','./icons/icon-192.png','./icons/icon-512.png'];
 self.addEventListener('install',event=>event.waitUntil(
   caches.open(CACHE).then(cache=>cache.addAll(ASSETS.map(url=>new Request(url,{cache:'reload'})))).then(()=>self.skipWaiting())
 ));
